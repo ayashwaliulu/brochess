@@ -1,0 +1,282 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bro Chess</title>
+<meta name="claude:search" content="A chess game against a computer opponent on three difficulty levels, or for two players on one device. It shows legal moves, captured pieces and the move list on a violet board, with undo, sound and pawn promotion.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--bg:#efedfa;--ink:#221d45;--card:#fff}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1c1936;--ink:#efedfa;--card:#2f2a59}}
+:root[data-theme=dark]{--bg:#1c1936;--ink:#efedfa;--card:#2f2a59}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+main{max-width:clamp(300px,calc(100vh - 230px),560px);margin:auto;padding:10px}
+header,nav,.bar{display:flex;align-items:center;gap:8px}
+header{justify-content:space-between}
+h1{font-size:1.4rem;margin:0}
+button,select{font:inherit;color:var(--ink);background:var(--card);border:0;border-radius:8px;padding:9px;cursor:pointer}
+button:focus-visible{outline:3px solid #3ddbb4;outline-offset:-3px}
+.bar{min-height:34px;font-weight:700}
+.bar span{font-weight:400;letter-spacing:-2px}
+#board{display:grid;grid-template-columns:repeat(8,1fr);container-type:inline-size}
+.sq{position:relative;aspect-ratio:1;padding:0;border-radius:0;touch-action:manipulation}
+.lt{background:#e9e4fb}.dk{background:#7d6fc4}
+.sq.last{box-shadow:inset 0 0 0 99px #ffd23f80}
+.sq.sel{box-shadow:inset 0 0 0 99px #3ddbb4aa}
+.sq.chk{background-image:radial-gradient(#ff2d55 35%,transparent 72%)}
+.dot::after,.ring::after{content:"";position:absolute;inset:35%;border-radius:50%;background:#1c193666;z-index:1}
+.ring::after{inset:3%;background:none;border:4px solid #1c193677;z-index:3}
+i{font-style:normal}
+.sq i{position:absolute;inset:0;display:grid;place-items:center;font-size:10.5cqw;line-height:1;z-index:2}
+i.w{color:#fff;-webkit-text-stroke:1px #2b2552;text-shadow:0 2px 3px #0007}
+i.d{color:#1c1936;text-shadow:0 0 2px #fff9,0 2px 3px #0005}
+small{position:absolute;font-size:2.6cqw;font-weight:700;color:#1c1936}
+.dk small{color:#fff}.rk{top:2px;left:3px}.fl{bottom:1px;right:3px}
+#msg{text-align:center;font-weight:700;margin:6px}
+#moves{display:flex;gap:7px;overflow-x:auto;white-space:nowrap;background:var(--card);border-radius:8px;padding:8px;min-height:1.3em;margin-bottom:8px}
+#moves b{opacity:.5}
+nav button{flex:1}
+#promo{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;gap:8px;background:#000b;z-index:9}
+#promo[hidden]{display:none}
+#promo button{font-size:3rem;width:70px;height:70px;padding:0}
+</style>
+<main>
+<header><h1>Bro Chess</h1><select id="mode" aria-label="Opponent"><option value="1">Easy bot</option><option value="2" selected>Medium bot</option><option value="3">Hard bot</option><option value="0">2 players</option></select></header>
+<div class="bar" id="hi"></div>
+<div id="board"></div>
+<div class="bar" id="lo"></div>
+<p id="msg" role="status"></p>
+<div id="moves"></div>
+<nav><button id="new">New game</button><button id="undo">Undo</button><button id="side">Switch sides</button><button id="mute">Sound on</button></nav>
+</main>
+<div id="promo" hidden></div>
+<script>
+const $=id=>document.getElementById(id);
+const G={k:'♚\uFE0E',q:'♛\uFE0E',r:'♜\uFE0E',b:'♝\uFE0E',n:'♞\uFE0E',p:'♟\uFE0E'};
+const NAMES={k:'king',q:'queen',r:'rook',b:'bishop',n:'knight',p:'pawn'};
+const VAL={p:100,n:320,b:330,r:500,q:900,k:0};
+const D={n:[[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]],b:[[1,1],[1,-1],[-1,1],[-1,-1]],r:[[1,0],[-1,0],[0,1],[0,-1]]};
+D.q=D.k=[...D.b,...D.r];
+const isW=p=>p===p.toUpperCase(), own=(p,w)=>p!=='.'&&isW(p)===w;
+const sq=i=>'abcdefgh'[i&7]+(8-(i>>3));
+
+/* rules */
+function attacked(b,s,byW){
+  const r=s>>3,c=s&7;
+  const at=(y,x)=>(y+=r,x+=c,y>=0&&y<8&&x>=0&&x<8?b[y*8+x]:null);
+  const P=ch=>byW?ch.toUpperCase():ch, pr=byW?1:-1;
+  if(at(pr,-1)===P('p')||at(pr,1)===P('p'))return true;
+  if(D.n.some(([y,x])=>at(y,x)===P('n'))||D.k.some(([y,x])=>at(y,x)===P('k')))return true;
+  return D.q.some(([y,x],i)=>{
+    for(let k=1;;k++){
+      const p=at(y*k,x*k);
+      if(p===null)return false;
+      if(p!=='.')return p===P('q')||p===P(i<4?'b':'r');
+    }
+  });
+}
+const inCheck=(s,w)=>attacked(s.b,s.b.indexOf(w?'K':'k'),!w);
+function gen(s){
+  const {b,w,e,c}=s,out=[];
+  for(let f=0;f<64;f++){
+    if(!own(b[f],w))continue;
+    const t=b[f].toLowerCase(),r=f>>3,col=f&7;
+    const add=(to,x)=>out.push({f,t:to,...x});
+    if(t==='p'){
+      const d=w?-8:8,one=f+d;
+      const push=to=>{if((to>>3)===(w?0:7))for(const pr of 'qrbn')add(to,{pr});else add(to)};
+      if(b[one]==='.'){push(one);if(r===(w?6:1)&&b[one+d]==='.')add(one+d,{dbl:true})}
+      for(const dx of [-1,1]){
+        if(col+dx<0||col+dx>7)continue;
+        const to=one+dx;
+        if(own(b[to],!w))push(to);else if(to===e)add(to,{ep:true});
+      }
+      continue;
+    }
+    for(const [dy,dx] of D[t]){
+      for(let y=r+dy,x=col+dx;y>=0&&y<8&&x>=0&&x<8;y+=dy,x+=dx){
+        const to=y*8+x;
+        if(own(b[to],w))break;
+        add(to);
+        if(!'brq'.includes(t)||b[to]!=='.')break;
+      }
+    }
+    if(t==='k'&&f===(w?60:4)&&!attacked(b,f,!w)){
+      const [K,Q]=w?'KQ':'kq';
+      if(c.includes(K)&&b[f+1]==='.'&&b[f+2]==='.'&&!attacked(b,f+1,!w))add(f+2,{castle:[f+3,f+1]});
+      if(c.includes(Q)&&b[f-1]==='.'&&b[f-2]==='.'&&b[f-3]==='.'&&!attacked(b,f-1,!w))add(f-2,{castle:[f-4,f-1]});
+    }
+  }
+  return out;
+}
+function apply(s,m){
+  const b=s.b.slice(),p=b[m.f],cap=b[m.t];
+  b[m.t]=m.pr?(s.w?m.pr.toUpperCase():m.pr):p;
+  b[m.f]='.';
+  if(m.ep)b[m.t+(s.w?8:-8)]='.';
+  if(m.castle){const [a,z]=m.castle;b[z]=b[a];b[a]='.'}
+  let c=s.c;
+  const lose={60:'KQ',4:'kq',63:'K',56:'Q',7:'k',0:'q'};
+  for(const x of [m.f,m.t])if(lose[x])c=c.replace(new RegExp('['+lose[x]+']','g'),'');
+  return {b,w:!s.w,c,e:m.dbl?(m.f+m.t)/2:-1,h:p.toLowerCase()==='p'||cap!=='.'?0:s.h+1};
+}
+const legal=s=>gen(s).filter(m=>!inCheck(apply(s,m),s.w));
+
+/* bot */
+function evaluate(s){
+  let sum=0;
+  s.b.forEach((p,i)=>{
+    if(p==='.')return;
+    const t=p.toLowerCase(),white=p!==t,r=i>>3,c=i&7;
+    const mid=7-Math.abs(3.5-r)-Math.abs(3.5-c);
+    let v=VAL[t];
+    if(t==='p')v+=(white?6-r:r-1)*8+(c>2&&c<5?mid*4:0);
+    else if(t==='n'||t==='b')v+=mid*8;
+    else if(t==='q')v+=mid*2;
+    else if(t==='k')v-=mid*6;
+    sum+=white?v:-v;
+  });
+  return s.w?sum:-sum;
+}
+const rank=(s,m)=>(s.b[m.t]!=='.'?10*VAL[s.b[m.t].toLowerCase()]-VAL[s.b[m.f].toLowerCase()]/10:0)+(m.pr==='q'?8000:0);
+function search(s,d,a,beta){
+  const quiet=d<=0;
+  if(quiet){const v=evaluate(s);if(v>=beta)return v;if(v>a)a=v}
+  let ms=gen(s),any=false;
+  if(quiet)ms=ms.filter(m=>s.b[m.t]!=='.');
+  ms.sort((x,y)=>rank(s,y)-rank(s,x));
+  for(const m of ms){
+    const n=apply(s,m);
+    if(inCheck(n,s.w))continue;
+    any=true;
+    const v=-search(n,d-1,-beta,-a);
+    if(v>=beta)return v;
+    if(v>a)a=v;
+  }
+  if(!quiet&&!any)return inCheck(s,s.w)?-100000-d:0;
+  return a;
+}
+function best(s){
+  const ms=legal(s).sort(()=>Math.random()-.5).sort((x,y)=>rank(s,y)-rank(s,x));
+  let top=-Infinity,pick=ms[0];
+  for(const m of ms){
+    const v=level===1?-search(apply(s,m),0,-Infinity,Infinity)+Math.random()*250:-search(apply(s,m),level-1,-Infinity,-top);
+    if(v>top){top=v;pick=m}
+  }
+  return pick;
+}
+
+/* game */
+const start=()=>[{s:{b:[...('rnbqkbnrpppppppp'+'.'.repeat(32)+'PPPPPPPPRNBQKBNR')],w:true,c:'KQkq',e:-1,h:0},m:null,n:''}];
+let g=start(),sel=-1,targets=[],over='',level=2,human=true,flip=false,timer,sound=true,audio;
+const cur=()=>g[g.length-1].s;
+const botTurn=()=>level>0&&cur().w!==human;
+function status(){
+  const s=cur(),key=x=>x.b.join('')+x.w+x.c+x.e,k=key(s);
+  if(!legal(s).length)return inCheck(s,s.w)?`Checkmate! ${s.w?'Black':'White'} wins`:'Draw by stalemate';
+  if(s.h>=100)return 'Draw by the 50-move rule';
+  if(g.filter(x=>key(x.s)===k).length>=3)return 'Draw by repetition';
+  const rest=s.b.filter(p=>!'.kK'.includes(p));
+  if(!rest.length||(rest.length===1&&'nbNB'.includes(rest[0])))return 'Draw, not enough pieces to mate';
+  return '';
+}
+function san(s,m){
+  if(m.castle)return m.t>m.f?'O-O':'O-O-O';
+  const p=s.b[m.f].toUpperCase(),take=s.b[m.t]!=='.'||m.ep,from=sq(m.f);
+  let out=p==='P'?(take?from[0]:''):p;
+  if(p!=='P'){
+    const same=legal(s).filter(o=>o.t===m.t&&o.f!==m.f&&s.b[o.f]===s.b[m.f]);
+    if(same.length)out+=same.every(o=>(o.f&7)!==(m.f&7))?from[0]:same.every(o=>(o.f>>3)!==(m.f>>3))?from[1]:from;
+  }
+  return out+(take?'x':'')+sq(m.t)+(m.pr?'='+m.pr.toUpperCase():'');
+}
+function beep(f){
+  if(!sound)return;
+  try{
+    audio=audio||new AudioContext();audio.resume();
+    const o=audio.createOscillator(),v=audio.createGain(),t=audio.currentTime;
+    o.type='triangle';o.frequency.value=f;
+    v.gain.setValueAtTime(.2,t);v.gain.exponentialRampToValueAtTime(.001,t+.1);
+    o.connect(v).connect(audio.destination);o.start();o.stop(t+.11);
+  }catch(e){}
+}
+function play(m){
+  const s=cur(),n=apply(s,m),check=inCheck(n,n.w);
+  let name=san(s,m);
+  if(check)name+=legal(n).length?'+':'#';
+  const take=s.b[m.t]!=='.'||m.ep;
+  g.push({s:n,m,n:name});sel=-1;targets=[];
+  over=status();
+  beep(check?660:take?180:330);
+  render(true);
+  botMaybe();
+}
+function botMaybe(){
+  clearTimeout(timer);
+  if(!over&&botTurn())timer=setTimeout(()=>play(best(cur())),350);
+}
+function tap(i){
+  if(over||botTurn())return;
+  const s=cur(),hits=targets.filter(x=>x.t===i);
+  if(hits.length)return hits[0].pr?promote(hits):play(hits[0]);
+  sel=own(s.b[i],s.w)&&i!==sel?i:-1;
+  targets=sel<0?[]:legal(s).filter(x=>x.f===sel);
+  render();
+}
+function promote(hits){
+  const box=$('promo');
+  box.innerHTML='';box.hidden=false;
+  for(const m of hits){
+    const btn=document.createElement('button');
+    btn.textContent=G[m.pr];btn.ariaLabel=NAMES[m.pr];
+    btn.onclick=()=>{box.hidden=true;play(m)};
+    box.append(btn);
+  }
+}
+function bar(el,white){
+  const b=cur().b;
+  let taken='',lead=0;
+  for(const p of b)if(p!=='.')lead+=(isW(p)===white?1:-1)*Math.round(VAL[p.toLowerCase()]/100);
+  for(const [t,n] of Object.entries({p:8,n:2,b:2,r:2,q:1})){
+    const enemy=white?t:t.toUpperCase();
+    taken+=G[t].repeat(Math.max(0,n-b.filter(x=>x===enemy).length));
+  }
+  const who=level?(white===human?'You':'Bot'):white?'White':'Black';
+  el.innerHTML=`${who} <span>${taken}</span>${lead>0?'+'+lead:''}`;
+}
+function render(moved){
+  const s=cur(),m=g[g.length-1].m,check=inCheck(s,s.w),board=$('board');
+  const pos=i=>flip?63-i:i;
+  board.innerHTML='';
+  for(let v=0;v<64;v++){
+    const i=pos(v),r=i>>3,c=i&7,p=s.b[i],el=document.createElement('button');
+    el.className='sq '+((r+c)%2?'dk':'lt');
+    if(m&&(i===m.f||i===m.t))el.classList.add('last');
+    if(i===sel)el.classList.add('sel');
+    if(check&&p===(s.w?'K':'k'))el.classList.add('chk');
+    if(targets.some(x=>x.t===i))el.classList.add(p==='.'?'dot':'ring');
+    el.innerHTML=(p==='.'?'':`<i class="${isW(p)?'w':'d'}">${G[p.toLowerCase()]}</i>`)+(v%8?'':`<small class="rk">${8-r}</small>`)+(v>55?`<small class="fl">${'abcdefgh'[c]}</small>`:'');
+    el.ariaLabel=sq(i)+(p==='.'?'':(isW(p)?' white ':' black ')+NAMES[p.toLowerCase()]);
+    el.onclick=()=>tap(i);
+    board.append(el);
+  }
+  if(moved&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
+    const a=pos(m.f),z=pos(m.t);
+    board.children[z].firstChild.animate([{transform:`translate(${(a%8-z%8)*100}%,${((a>>3)-(z>>3))*100}%)`},{transform:'none'}],{duration:180,easing:'ease-out'});
+  }
+  bar($('lo'),!flip);bar($('hi'),flip);
+  $('msg').textContent=over||(botTurn()?'Bot is thinking…':(s.w?'White':'Black')+' to move'+(check?', in check':''));
+  const list=$('moves');
+  list.innerHTML=g.slice(1).map((x,i)=>(i%2?'':`<b>${i/2+1}.</b>`)+`<span>${x.n}</span>`).join('');
+  list.scrollLeft=list.scrollWidth;
+}
+function refresh(){sel=-1;targets=[];over=status();render();botMaybe()}
+$('new').onclick=()=>{g=start();refresh()};
+$('undo').onclick=()=>{
+  if(g.length>1){g.pop();while(g.length>1&&botTurn())g.pop()}
+  refresh();
+};
+$('side').onclick=()=>{human=!human;flip=!flip;refresh()};
+$('mode').onchange=e=>{level=+e.target.value;refresh()};
+$('mute').onclick=e=>{sound=!sound;e.target.textContent=sound?'Sound on':'Sound off'};
+$('promo').onclick=e=>{if(e.target===$('promo'))e.target.hidden=true};
+refresh();
+</script>
